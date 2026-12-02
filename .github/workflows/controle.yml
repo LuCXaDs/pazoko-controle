@@ -1,0 +1,42 @@
+name: Contrôle comme Google
+
+# Lancé par la mise en ligne de Pazoko (workflow_dispatch) : machine GitHub publique, donc aux États-Unis, minutes gratuites.
+# Aucun secret. Le verdict est dans l'artefact `verdict` ; le travail échoue si le contrôle est rouge.
+run-name: Contrôle ${{ inputs.jeton }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      adresse:
+        description: "Adresse de l'aperçu à contrôler (https://hote)"
+        required: true
+        type: string
+      jeton:
+        description: "Jeton de la mise en ligne qui attend ce verdict"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  controle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Contrôle comme Google
+        env:
+          ADRESSE: ${{ inputs.adresse }}
+          JETON: ${{ inputs.jeton }}
+        run: npx tsx scripts/controle.ts "$ADRESSE" "$JETON"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verdict
+          path: verdict.json
+          if-no-files-found: error

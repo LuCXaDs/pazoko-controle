@@ -1,0 +1,12 @@
+{
+  "name": "pazoko-controle",
+  "private": true,
+  "description": "Contrôle comme Google de la mise en ligne de Pazoko, lancé depuis les États-Unis (machine GitHub).",
+  "license": "UNLICENSED",
+  "scripts": {
+    "controle": "tsx scripts/controle.ts"
+  },
+  "devDependencies": {
+    "tsx": "^4.21.0"
+  }
+}
