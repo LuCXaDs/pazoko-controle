@@ -1,7 +1,7 @@
 /**
  * Sondes HTTP de la mise en ligne et de la surveillance (issue 923) : premier octet et statut d'une adresse, lue comme Googlebot.
- * Contrôle « comme Google » (règle devops-web §2) : des adresses du plan du site jamais lues sur l'aperçu, refus au-delà du budget du
- * projet (`BUDGET.delaiMaxMs`, scripts/vitesse/seuils.ts) ou au premier 5xx. Observation à 10 % : la nouvelle version lue sur le domaine de
+ * Contrôle « comme Google » (règle devops-web §2) : des adresses du plan du site jamais lues sur l'aperçu, chacune classée par
+ * couleur (`PALIERS_GOOGLE`), refus à la première page noire (trop lente ou en 5xx). Observation à 10 % : la nouvelle version lue sur le domaine de
  * production par l'en-tête `Cloudflare-Workers-Version-Overrides` (versions du déploiement en cours seulement, doc Cloudflare « gradual deployments »).
  */
 import { BUDGET } from '../vitesse/seuils'
@@ -13,6 +13,18 @@ export const ADRESSES_CONTROLE_GOOGLE = 20
 export const MOTIF_PLANS_TIRES = /\/sitemaps\/(brands|cited-products)\//
 export const PLANS_LUS_MAX = 4
 export const DELAI_SONDE_MS = 30_000
+/**
+ * Couleurs d'une page du contrôle comme Google (Lucas, 2026-12-02, issue 989), chaque `maxMs` inclus ; au-delà du dernier palier : noir.
+ * Vert, orange et rouge passent (orange et rouge : à retravailler ensuite), noir refuse. Seule source de ces seuils : le budget de
+ * `controle:vitesse` et l'observation n'en dépendent pas.
+ */
+export const PALIERS_GOOGLE = [
+  { couleur: 'vert', maxMs: 2_000 },
+  { couleur: 'orange', maxMs: 2_500 },
+  { couleur: 'rouge', maxMs: 3_000 },
+] as const
+export const COULEUR_REFUS = 'noir'
+export type CouleurGoogle = typeof PALIERS_GOOGLE[number]['couleur'] | typeof COULEUR_REFUS
 /** Observation à 10 % : durée, pause entre deux tours, part maximale de 5xx. */
 export const OBSERVATION = { dureeMs: 5 * 60_000, pauseMs: 30_000, taux5xxMax: 0 } as const
 /** Nom du Worker (wrangler.jsonc), pour l'en-tête de version forcée. */
@@ -43,12 +55,28 @@ export function centile90(sondes: readonly Sonde[]): number {
   return tries.length === 0 ? 0 : tries[Math.min(tries.length - 1, Math.ceil(CENTILE_TEMPS * tries.length) - 1)] ?? 0
 }
 
-/** Refus du contrôle comme Google : chaque adresse sous le budget, aucun 5xx ; null = vert. */
-export function refusGoogle(sondes: readonly Sonde[], budgetMs: number = BUDGET.delaiMaxMs): string | null {
+/** Couleur d'une page du contrôle comme Google ; un 5xx ou une absence de réponse est noir, quel que soit son temps. */
+export function couleurGoogle(sonde: Sonde): CouleurGoogle {
+  const palier = PALIERS_GOOGLE.find(p => sonde.premierOctetMs <= p.maxMs)
+  return estErreurServeur(sonde) || !palier ? COULEUR_REFUS : palier.couleur
+}
+
+/** Rapport du contrôle comme Google : une ligne par page lue, refusée ou non (couleur, durée, statut, adresse). */
+export const lignesGoogle = (sondes: readonly Sonde[]): string[] => sondes.map(s => `  ${couleurGoogle(s)}  ${s.premierOctetMs} ms  ${s.statut}  ${s.url}`)
+
+/** Page qui passe sans être verte : à retravailler après la mise en ligne de `version`. */
+export type ARetravailler = { url: string, premierOctetMs: number, couleur: CouleurGoogle, version: string }
+
+export const pagesARetravailler = (sondes: readonly Sonde[], version: string): ARetravailler[] => sondes
+  .map(s => ({ url: s.url, premierOctetMs: s.premierOctetMs, couleur: couleurGoogle(s), version }))
+  .filter(p => p.couleur !== PALIERS_GOOGLE[0].couleur)
+
+/** Refus du contrôle comme Google : au moins une page noire (trop lente, 5xx ou sans réponse), ou aucune page lue ; null = passe. */
+export function refusGoogle(sondes: readonly Sonde[]): string | null {
   if (sondes.length === 0) return 'aucune adresse lue dans le plan du site'
-  const fautes = sondes.filter(s => estErreurServeur(s) || s.premierOctetMs > budgetMs)
+  const fautes = sondes.filter(s => couleurGoogle(s) === COULEUR_REFUS)
   return fautes.length === 0 ? null
-    : `${fautes.length}/${sondes.length} adresses hors budget (${budgetMs} ms) ou en 5xx : ${fautes.map(s => `${s.url} ${s.statut} ${s.premierOctetMs} ms`).join(' ; ')}`
+    : `${fautes.length}/${sondes.length} adresses noires (plus de ${PALIERS_GOOGLE[PALIERS_GOOGLE.length - 1].maxMs} ms, 5xx ou sans réponse) : ${fautes.map(s => `${s.url} ${s.statut} ${s.premierOctetMs} ms`).join(' ; ')}`
 }
 
 /** Refus de l'observation : part de 5xx au-dessus du maximum, ou centile 90 du premier octet au-dessus du budget ; null = vert. */
