@@ -1,14 +1,14 @@
 /**
  * Contrôle comme Google, lancé depuis une machine GitHub (États-Unis) : `tsx scripts/controle.ts <adresse> <jeton>`.
  * Lit des pages du plan du site de l'adresse (sondes.ts) et écrit `verdict.json` : adresse contrôlée, jeton reçu, pays vu par Cloudflare,
- * empreinte sha256 des fichiers copiés de Pazoko, sondes, refus. Sortie 1 si le contrôle est rouge.
- * Ce dépôt ne contient aucun secret et aucun code du site : `sondes.ts` et `seuils.ts` en sont des copies à l'identique.
+ * empreinte sha256 de chaque fichier copié de Pazoko, sondes, refus. Sortie 1 si le contrôle est rouge.
+ * Ce dépôt ne contient aucun secret et aucun code du site : `sondes.ts` en est une copie à l'identique.
  */
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { controleGoogle, lignesGoogle } from './mise-en-ligne/sondes'
 
-const FICHIERS_COPIES = ['scripts/mise-en-ligne/sondes.ts', 'scripts/vitesse/seuils.ts'] as const
+const FICHIERS_COPIES = ['scripts/mise-en-ligne/sondes.ts'] as const
 const FICHIER_VERDICT = 'verdict.json'
 const ADRESSE_TRACE = 'https://www.cloudflare.com/cdn-cgi/trace'
 const DELAI_TRACE_MS = 15_000

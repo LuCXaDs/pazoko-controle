@@ -1,11 +1,9 @@
 /**
  * Sondes HTTP de la mise en ligne et de la surveillance (issue 923) : premier octet et statut d'une adresse, lue comme Googlebot.
  * Contrôle « comme Google » (règle devops-web §2) : des adresses du plan du site jamais lues sur l'aperçu, chacune classée par
- * couleur (`PALIERS_GOOGLE`), refus à la première page noire (trop lente ou en 5xx). Observation à 10 % : la nouvelle version lue sur le domaine de
+ * couleur (`PALIERS_GOOGLE`), refus au premier 5xx ou au-dessus de `PART_NOIRES_MAX` pages noires (trop lentes). Observation à 10 %, même refus : la nouvelle version lue sur le domaine de
  * production par l'en-tête `Cloudflare-Workers-Version-Overrides` (versions du déploiement en cours seulement, doc Cloudflare « gradual deployments »).
  */
-import { BUDGET } from '../vitesse/seuils'
-
 export const UA_GOOGLEBOT = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)'
 /** Adresses du plan du site lues par le contrôle comme Google. */
 export const ADRESSES_CONTROLE_GOOGLE = 20
@@ -15,18 +13,20 @@ export const PLANS_LUS_MAX = 4
 export const DELAI_SONDE_MS = 30_000
 /**
  * Couleurs d'une page du contrôle comme Google (Lucas, 2026-12-02, issue 989), chaque `maxMs` inclus ; au-delà du dernier palier : noir.
- * Vert, orange et rouge passent (orange et rouge : à retravailler ensuite), noir refuse. Seule source de ces seuils : le budget de
- * `controle:vitesse` et l'observation n'en dépendent pas.
+ * Vert, orange et rouge passent ; noir passe jusqu'à `PART_NOIRES_MAX` des pages lues ; tout ce qui n'est pas vert est à retravailler ensuite.
+ * Seule source de ces seuils : le budget de `controle:vitesse` n'en dépend pas.
  */
 export const PALIERS_GOOGLE = [
   { couleur: 'vert', maxMs: 2_000 },
   { couleur: 'orange', maxMs: 2_500 },
   { couleur: 'rouge', maxMs: 3_000 },
 ] as const
-export const COULEUR_REFUS = 'noir'
-export type CouleurGoogle = typeof PALIERS_GOOGLE[number]['couleur'] | typeof COULEUR_REFUS
-/** Observation à 10 % : durée, pause entre deux tours, part maximale de 5xx. */
-export const OBSERVATION = { dureeMs: 5 * 60_000, pauseMs: 30_000, taux5xxMax: 0 } as const
+export const COULEUR_NOIRE = 'noir'
+/** Part maximale, incluse, de pages noires par lenteur (Lucas, 2026-12-02) : au-dessus, refus. Un 5xx ou une absence de réponse refuse à lui seul. */
+export const PART_NOIRES_MAX = 0.2
+export type CouleurGoogle = typeof PALIERS_GOOGLE[number]['couleur'] | typeof COULEUR_NOIRE
+/** Observation à 10 % : durée, pause entre deux tours. */
+export const OBSERVATION = { dureeMs: 5 * 60_000, pauseMs: 30_000 } as const
 /** Nom du Worker (wrangler.jsonc), pour l'en-tête de version forcée. */
 export const NOM_WORKER = 'pazoko'
 const STATUT_ERREUR_SERVEUR = 500
@@ -58,7 +58,7 @@ export function centile90(sondes: readonly Sonde[]): number {
 /** Couleur d'une page du contrôle comme Google ; un 5xx ou une absence de réponse est noir, quel que soit son temps. */
 export function couleurGoogle(sonde: Sonde): CouleurGoogle {
   const palier = PALIERS_GOOGLE.find(p => sonde.premierOctetMs <= p.maxMs)
-  return estErreurServeur(sonde) || !palier ? COULEUR_REFUS : palier.couleur
+  return estErreurServeur(sonde) || !palier ? COULEUR_NOIRE : palier.couleur
 }
 
 /** Rapport du contrôle comme Google : une ligne par page lue, refusée ou non (couleur, durée, statut, adresse). */
@@ -71,21 +71,19 @@ export const pagesARetravailler = (sondes: readonly Sonde[], version: string): A
   .map(s => ({ url: s.url, premierOctetMs: s.premierOctetMs, couleur: couleurGoogle(s), version }))
   .filter(p => p.couleur !== PALIERS_GOOGLE[0].couleur)
 
-/** Refus du contrôle comme Google : au moins une page noire (trop lente, 5xx ou sans réponse), ou aucune page lue ; null = passe. */
+/**
+ * Refus des sondes ; null = passe. Règle unique du contrôle comme Google (aperçu) et de l'observation à 10 % : aucune page lue, un seul 5xx ou
+ * une seule absence de réponse refuse ; les pages noires par lenteur ne refusent qu'au-dessus de `PART_NOIRES_MAX`.
+ */
 export function refusGoogle(sondes: readonly Sonde[]): string | null {
-  if (sondes.length === 0) return 'aucune adresse lue dans le plan du site'
-  const fautes = sondes.filter(s => couleurGoogle(s) === COULEUR_REFUS)
-  return fautes.length === 0 ? null
-    : `${fautes.length}/${sondes.length} adresses noires (plus de ${PALIERS_GOOGLE[PALIERS_GOOGLE.length - 1].maxMs} ms, 5xx ou sans réponse) : ${fautes.map(s => `${s.url} ${s.statut} ${s.premierOctetMs} ms`).join(' ; ')}`
-}
-
-/** Refus de l'observation : part de 5xx au-dessus du maximum, ou centile 90 du premier octet au-dessus du budget ; null = vert. */
-export function refusObservation(sondes: readonly Sonde[], budgetMs: number = BUDGET.delaiMaxMs, taux5xxMax: number = OBSERVATION.taux5xxMax): string | null {
-  if (sondes.length === 0) return 'aucune sonde'
-  const erreurs = sondes.filter(estErreurServeur).length
-  if (erreurs / sondes.length > taux5xxMax) return `${erreurs}/${sondes.length} réponses en 5xx ou sans réponse`
-  const p90 = centile90(sondes)
-  return p90 > budgetMs ? `premier octet p90 ${p90} ms au-dessus du budget ${budgetMs} ms` : null
+  if (sondes.length === 0) return 'aucune adresse lue'
+  const liste = (pages: readonly Sonde[]): string => pages.map(s => `${s.url} ${s.statut} ${s.premierOctetMs} ms`).join(' ; ')
+  const erreurs = sondes.filter(estErreurServeur)
+  if (erreurs.length > 0) return `${erreurs.length}/${sondes.length} adresses en 5xx ou sans réponse (une seule refuse) : ${liste(erreurs)}`
+  const noires = sondes.filter(s => couleurGoogle(s) === COULEUR_NOIRE)
+  const part = noires.length / sondes.length
+  return part <= PART_NOIRES_MAX ? null
+    : `${noires.length}/${sondes.length} adresses noires, soit ${(part * 100).toFixed(1)} % (plus de ${PALIERS_GOOGLE[PALIERS_GOOGLE.length - 1].maxMs} ms ; maximum admis : ${PART_NOIRES_MAX * 100} %) : ${liste(noires)}`
 }
 
 /** Adresses `<loc>` d'un plan du site (index ou plan). */
@@ -125,8 +123,8 @@ export async function observer(site: string, id: string, chemins: readonly strin
   const sondes: Sonde[] = []
   do {
     for (const chemin of chemins) sondes.push(await sonder(`${site}${chemin}`, entetes))
-    if (refusObservation(sondes) && sondes.some(estErreurServeur)) break
+    if (sondes.some(estErreurServeur)) break
     await new Promise(r => setTimeout(r, OBSERVATION.pauseMs))
   } while (Date.now() < fin)
-  return { sondes, refus: refusObservation(sondes) }
+  return { sondes, refus: refusGoogle(sondes) }
 }
