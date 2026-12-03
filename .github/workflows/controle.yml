@@ -1,24 +1,38 @@
-name: Contrôle comme Google
-
-# Lancé par la mise en ligne de Pazoko (workflow_dispatch) : machine GitHub publique, donc aux États-Unis, minutes gratuites.
-# Aucun secret. Le verdict est dans l'artefact `verdict` ; le travail échoue si le contrôle est rouge.
-run-name: Contrôle ${{ inputs.jeton }}
-
+# Contrôle de la mise en ligne de Pazoko, lancé depuis ce dépôt PUBLIC (minutes gratuites, machines américaines : règle « comme Google »).
+# Copié par `npx tsx scripts/mise-en-ligne/controle-public.ts copier <clone>` ; aucun secret, aucun code du site. Le titre du passage porte le jeton
+# du lancement : c'est ainsi que Pazoko retrouve son passage. Les entrées passent par l'environnement, jamais dans la ligne de commande.
+name: Contrôle
+run-name: contrôle ${{ inputs.mode }} ${{ inputs.jeton }}
 on:
   workflow_dispatch:
     inputs:
       adresse:
-        description: "Adresse de l'aperçu à contrôler (https://hote)"
+        description: Adresse à contrôler (https://hôte)
         required: true
         type: string
       jeton:
-        description: "Jeton de la mise en ligne qui attend ce verdict"
+        description: Jeton du lancement, rendu dans le verdict
         required: true
         type: string
-
+      mode:
+        description: Contrôle à faire
+        type: choice
+        default: google
+        options: [google, pagespeed, largeurs, photos, observation, vitesse]
+      version:
+        description: Version forcée pendant l'observation
+        type: string
+        default: ''
+      pages:
+        description: Chemins à lire, séparés par des virgules
+        type: string
+        default: ''
+      largeurs:
+        description: Largeurs d'images servies par le code, séparées par des virgules
+        type: string
+        default: ''
 permissions:
   contents: read
-
 jobs:
   controle:
     runs-on: ubuntu-latest
@@ -28,14 +42,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: npm ci
-      - name: Contrôle comme Google
+      - name: Contrôle
+        run: npx --yes tsx@4.23.15 outils/controle-public/lanceur.ts
         env:
+          MODE: ${{ inputs.mode }}
           ADRESSE: ${{ inputs.adresse }}
           JETON: ${{ inputs.jeton }}
-        run: npx tsx scripts/controle.ts "$ADRESSE" "$JETON"
-      - uses: actions/upload-artifact@v4
+          VERSION: ${{ inputs.version }}
+          PAGES: ${{ inputs.pages }}
+          LARGEURS: ${{ inputs.largeurs }}
+      - name: Verdict
         if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: verdict
           path: verdict.json
