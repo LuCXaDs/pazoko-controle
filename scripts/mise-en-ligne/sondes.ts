@@ -14,7 +14,7 @@ export const DELAI_SONDE_MS = 30_000
 /**
  * Couleurs d'une page du contrôle comme Google (Lucas, 2026-12-02, issue 989), chaque `maxMs` inclus ; au-delà du dernier palier : noir.
  * Vert, orange et rouge passent ; noir passe jusqu'à `PART_NOIRES_MAX` des pages lues ; tout ce qui n'est pas vert est à retravailler ensuite.
- * Seule source de ces seuils : le budget de `controle:vitesse` n'en dépend pas.
+ * Seule source de ces seuils : `controle:vitesse` refuse d'après eux aussi (`refusGoogle`, sur le temps total).
  */
 export const PALIERS_GOOGLE = [
   { couleur: 'vert', maxMs: 2_000 },
