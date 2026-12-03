@@ -34,7 +34,7 @@ async function principal(env: Readonly<Record<string, string | undefined>>): Pro
   try {
     resultat = await controler(entrees)
   } catch (erreur) {
-    resultat = { sondes: [], refus: `contrôle ${entrees.mode} impossible : ${erreur instanceof Error ? erreur.message : String(erreur)}`, notes: [] }
+    resultat = { sondes: [], refus: `contrôle ${entrees.mode} impossible : ${erreur instanceof Error ? erreur.message : String(erreur)}`, notes: [], mesures: 0 }
   }
   const verdict: Verdict = { jeton, adresse: entrees.adresse, mode: entrees.mode, pays: await paysDeLaMachine(), empreintes: empreintes(), ...resultat }
   writeFileSync(FICHIER_VERDICT, `${JSON.stringify(verdict, null, 2)}\n`)

@@ -11,17 +11,15 @@ export const FICHIER_VERDICT = 'verdict.json'
 /** Pays que Cloudflare doit voir pour la machine du contrôle (`loc=US`, lu par le dépôt public). */
 export const PAYS_CONTROLE = 'US'
 /**
- * Fichiers de ce dépôt copiés à l'identique dans le dépôt public (chemins depuis la racine) : les sondes, ce contrat, les contrôles de chaque mode, la lecture
- * des réponses de PageSpeed et le lanceur. Aucun ne lit le code, les données ni un secret du site : un test le vérifie (src/__tests__/mise-en-ligne/controlesPublics.test.ts).
+ * Fichiers de ce dépôt copiés à l'identique dans le dépôt public (chemins depuis la racine) : les sondes, ce contrat, les contrôles de chaque mode et le lanceur. Aucun ne lit le code, les données ni un secret du site : un test le vérifie (src/__tests__/mise-en-ligne/controlesPublics.test.ts).
  * Le workflow `controle.yml` du dépôt public vient de `FICHIER_WORKFLOW` (autre chemin dans le dépôt public : `CHEMIN_WORKFLOW`), il n'a pas d'empreinte.
  */
 export const FICHIERS_COPIES: readonly string[] = [
-  'scripts/mise-en-ligne/sondes.ts', 'scripts/mise-en-ligne/verdict-public.ts', 'scripts/mise-en-ligne/controles-publics.ts',
-  'outils/pagespeed/api.ts', 'outils/pagespeed/analyse.ts', 'outils/controle-public/lanceur.ts',
+  'scripts/mise-en-ligne/sondes.ts', 'scripts/mise-en-ligne/verdict-public.ts', 'scripts/mise-en-ligne/controles-publics.ts', 'outils/controle-public/lanceur.ts',
 ]
 export const FICHIER_WORKFLOW = 'outils/controle-public/controle.yml'
 /** Modes que le dépôt public sait contrôler (entrée `mode` de son workflow) ; `google` : pages jamais lues de l'aperçu, les autres : voir `controles-publics.ts`. */
-export const MODES_PUBLICS = ['google', 'pagespeed', 'largeurs', 'photos', 'observation', 'vitesse'] as const
+export const MODES_PUBLICS = ['google', 'largeurs', 'photos', 'observation', 'vitesse'] as const
 export type ModePublic = typeof MODES_PUBLICS[number]
 /** Passages publics lus pour retrouver un jeton. */
 export const PASSAGES_LUS = 20
@@ -39,7 +37,8 @@ export const SONDAGE_MS = 10 * MS_PAR_S
 export type Verdict = {
   jeton: string, adresse: string, pays: string, empreintes: Record<string, string>, sondes: Sonde[], refus: string | null
   /** Mode contrôlé (absent des anciens verdicts, qui ne faisaient que `google`). */ mode?: string
-  /** Ce que le contrôle n'a pas pu mesurer ou veut dire sans refuser (ex. PageSpeed sans clé). */ notes?: string[]
+  /** Ce que le contrôle a mesuré, en clair (pages lues, photos, largeurs…). */ notes?: string[]
+  /** Nombre de choses mesurées (adresses lues, largeurs comparées, photos vivantes lues) ; absent : le nombre de sondes (anciens verdicts). Zéro : rien n'a été prouvé. */ mesures?: number
 }
 /** Ce que cette mise en ligne attend d'un verdict. */
 export type Attendu = { jeton: string, adresse: string, empreintes: Readonly<Record<string, string>>, /** Mode demandé : un verdict d'un autre mode est refusé. */ mode?: ModePublic }
@@ -54,9 +53,12 @@ export const estVerdict = (v: unknown): v is Verdict => {
     && typeof o.empreintes === 'object' && o.empreintes !== null && Array.isArray(o.sondes) && (o.refus === null || typeof o.refus === 'string')
 }
 
+/** Nombre de mesures d'un verdict : `mesures`, sinon le nombre de sondes (anciens verdicts, qui ne faisaient que le contrôle comme Google). */
+const mesuresDuVerdict = (verdict: Verdict): number => typeof verdict.mesures === 'number' ? verdict.mesures : verdict.sondes.length
+
 /**
  * Refus du verdict public ; null = vert. L'empreinte passe avant tout : si les copies publiques ne sont plus celles d'ici, rien de ce que le
- * verdict dit ne vaut. `recalculer` juge les pages lues (contrôle comme Google par défaut). `conclusion` est celle du passage public (`success` attendu : le passage échoue quand le contrôle est rouge).
+ * verdict dit ne vaut. `recalculer` juge les pages lues (contrôle comme Google par défaut). `conclusion` est celle du passage public (`success` attendu : le passage échoue quand le contrôle est rouge). Un verdict qui n'a rien mesuré refuse (`mesuresDuVerdict`).
  */
 export function refusVerdict(verdict: unknown, attendu: Attendu, conclusion: string,
   recalculer: (sondes: readonly Sonde[]) => string | null = refusGoogle): string | null {
@@ -70,5 +72,6 @@ export function refusVerdict(verdict: unknown, attendu: Attendu, conclusion: str
   const rouge = recalculer(verdict.sondes)
   if (rouge) return `contrôle public rouge : ${rouge}`
   if (verdict.refus) return `contrôle public rouge : ${verdict.refus}`
+  if (!(mesuresDuVerdict(verdict) > 0)) return `contrôle public sans aucune mesure (mode « ${verdict.mode ?? '?'} ») : un contrôle qui n'a rien mesuré ne prouve rien`
   return conclusion === 'success' ? null : `passage public terminé en « ${conclusion} »`
 }

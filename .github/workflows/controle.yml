@@ -18,7 +18,7 @@ on:
         description: Contrôle à faire
         type: choice
         default: google
-        options: [google, pagespeed, largeurs, photos, observation, vitesse]
+        options: [google, largeurs, photos, observation, vitesse]
       version:
         description: Version forcée pendant l'observation
         type: string

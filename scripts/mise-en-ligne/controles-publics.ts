@@ -2,22 +2,22 @@
  * Contrôles des six modes du dépôt public `LuCXaDs/pazoko-controle` (issue 989), lus à l'identique par son lanceur (`outils/controle-public/lanceur.ts`).
  * Fichier copié dans le dépôt public (`FICHIERS_COPIES`) : rien ici ne lit le code, la base ni un secret du site. Ce que le site seul sait (pages à lire,
  * largeurs d'images du code) arrive en entrées du workflow, écrites par le Workflow de mise en ligne.
- * Seuils : aucun neuf. Les temps suivent `refusGoogle` (sondes.ts, `PALIERS_GOOGLE`, `PART_NOIRES_MAX`) ; les photos suivent `src/lib/surveillance/photos.ts` et
- * l'erreur de page de PageSpeed suit `outils/pagespeed` ; un test (src/__tests__/mise-en-ligne/controlesPublics.test.ts) compare leurs constantes.
+ * Seuils : aucun neuf. Les temps suivent `refusGoogle` (sondes.ts, `PALIERS_GOOGLE`, `PART_NOIRES_MAX`) ; les photos suivent `src/lib/surveillance/photos.ts` ;
+ * un test (src/__tests__/mise-en-ligne/controlesPublics.test.ts) compare leurs constantes. PageSpeed n'est pas un mode d'ici : il demande un secret, que seul
+ * le Worker de mise en ligne détient (cloudflare/mise-en-ligne/pagespeed.ts).
+ * Règle : un contrôle ne passe jamais sans avoir mesuré (`Resultat.mesures` > 0, relu par `refusVerdict`) et dit en `notes` ce qu'il a mesuré.
  */
-import { DELAI_APPEL_MS, adresseAppel, classerReponse } from '../../outils/pagespeed/api'
-import { MOTIF_ERREUR_PAGE, extraireMesure } from '../../outils/pagespeed/analyse'
 import { DELAI_SONDE_MS, UA_GOOGLEBOT, controleGoogle, observer, refusGoogle, sonder, type Sonde } from './sondes'
 import { MODES_PUBLICS, type ModePublic } from './verdict-public'
 
 export type Entrees = { mode: ModePublic, adresse: string, version: string, pages: readonly string[], largeurs: readonly number[] }
-export type Resultat = { sondes: Sonde[], refus: string | null, notes: string[] }
+/** `mesures` : nombre de choses réellement mesurées (adresses lues, largeurs comparées, photos vivantes lues) ; 0 = le contrôle n'a rien prouvé. */
+export type Resultat = { sondes: Sonde[], refus: string | null, notes: string[], mesures: number }
 export type ReponseImage = { statut: number, type: string }
 /** Ce que les contrôles lisent sur le réseau : injecté, pour des tests sans réseau. */
 export type Reseau = {
   texte: (url: string) => Promise<string>
   image: (url: string) => Promise<ReponseImage>
-  pagespeed: (url: string) => Promise<{ statut: number, corps: unknown }>
   pause: (ms: number) => Promise<void>
 }
 
@@ -88,9 +88,16 @@ export function photosProxy(html: string, base: string): PhotoProxy[] {
 
 export const largeursAnnoncees = (photos: readonly PhotoProxy[]): number[] => [...new Set(photos.flatMap(p => p.largeurs))].sort((a, b) => a - b)
 
-/** Refus si les pages annoncent une largeur que la version à mettre en ligne (`servies`, lues dans son code) ne sert plus. */
+/**
+ * Refus si les pages annoncent une largeur que la version à mettre en ligne (`servies`, lues dans son code) ne sert plus. Refus aussi quand il n'y a rien à
+ * comparer (aucune photo du proxy, aucune largeur annoncée, aucune largeur servie) : un contrôle qui n'a rien comparé ne passe pas.
+ */
 export function refusLargeursRetirees(photos: readonly PhotoProxy[], servies: readonly number[]): string | null {
-  const retirees = largeursAnnoncees(photos).filter(l => !servies.includes(l))
+  if (photos.length === 0) return 'aucune photo du proxy dans les pages lues : aucune largeur à comparer'
+  const annoncees = largeursAnnoncees(photos)
+  if (annoncees.length === 0) return 'aucune largeur annoncée par les photos des pages lues (srcset absent) : aucune largeur à comparer'
+  if (servies.length === 0) return 'aucune largeur servie donnée au contrôle : aucune largeur à comparer'
+  const retirees = annoncees.filter(l => !servies.includes(l))
   return retirees.length === 0 ? null
     : `largeur(s) ${retirees.join(', ')} annoncée(s) par les pages en ligne et retirée(s) du code : une version doit d'abord cesser de les annoncer en continuant de les servir`
 }
@@ -110,11 +117,12 @@ function choisirPhotos(photos: readonly PhotoProxy[], n: number): PhotoProxy[] {
   return [...unParHote, ...uniques.filter(p => !unParHote.includes(p))].slice(0, n)
 }
 
-type Bilan = { vivantes: number, ecartees: string[], fautes: string[] }
+type Bilan = { vivantes: number, ecartees: string[], fautes: string[], reponses: number }
 
 /** Examine les candidates jusqu'à `PHOTOS_VIVANTES_MIN` photos vivantes, chacune lue à toutes les largeurs ; une photo morte ou absente chez le marchand est écartée. */
-async function examiner(candidates: readonly PhotoProxy[], largeurs: readonly Largeur[], lire: Reseau['image']): Promise<Bilan> {
-  const bilan: Bilan = { vivantes: 0, ecartees: [], fautes: [] }
+async function examiner(candidates: readonly PhotoProxy[], largeurs: readonly Largeur[], lireBrut: Reseau['image']): Promise<Bilan> {
+  const bilan: Bilan = { vivantes: 0, ecartees: [], fautes: [], reponses: 0 }
+  const lire: Reseau['image'] = async url => { bilan.reponses++; return lireBrut(url) }
   for (const photo of candidates) {
     if (bilan.vivantes >= PHOTOS_VIVANTES_MIN) break
     const originale = await lire(urlALargeur(photo, null))
@@ -132,16 +140,20 @@ async function examiner(candidates: readonly PhotoProxy[], largeurs: readonly La
 
 const bilanRefuse = (b: Bilan): boolean => b.fautes.length > 0 || b.vivantes < PHOTOS_VIVANTES_MIN
 
+/** Ce que le contrôle des photos a lu : `refus` (null = passe) et de quoi le dire (photos vivantes contrôlées, écartées, réponses lues). */
+export type ResultatPhotos = { refus: string | null, vivantes: number, ecartees: number, reponses: number }
+
 /** Refus des photos ; null = passe. Un bilan qui refuse est refait une fois après une pause, seul le second compte. Aucune photo lue refuse. */
-export async function refusPhotos(photos: readonly PhotoProxy[], servies: readonly number[], lire: Reseau['image'], pause: () => Promise<void>): Promise<string | null> {
-  if (photos.length === 0) return 'aucune photo du proxy dans les pages lues'
+export async function refusPhotos(photos: readonly PhotoProxy[], servies: readonly number[], lire: Reseau['image'], pause: () => Promise<void>): Promise<ResultatPhotos> {
+  if (photos.length === 0) return { refus: 'aucune photo du proxy dans les pages lues', vivantes: 0, ecartees: 0, reponses: 0 }
   const largeurs: Largeur[] = [...[...new Set([...servies, ...largeursAnnoncees(photos)])].sort((a, b) => a - b), null]
   const candidates = choisirPhotos(photos, CANDIDATES_MAX)
   let bilan = await examiner(candidates, largeurs, lire)
   if (bilanRefuse(bilan)) { await pause(); bilan = await examiner(candidates, largeurs, lire) }
-  if (bilan.fautes.length > 0) return [`${bilan.fautes.length} réponse(s) en erreur (une seule refuse) :`, ...bilan.fautes.map(f => `  ${f}`)].join('\n')
-  return bilanRefuse(bilan)
-    ? `${bilan.vivantes} photo(s) vivante(s) sur ${bilan.vivantes + bilan.ecartees.length} candidate(s), ${PHOTOS_VIVANTES_MIN} exigées ; mortes : ${bilan.ecartees.join(' ; ')}` : null
+  const lu = { vivantes: bilan.vivantes, ecartees: bilan.ecartees.length, reponses: bilan.reponses }
+  if (bilan.fautes.length > 0) return { ...lu, refus: [`${bilan.fautes.length} réponse(s) en erreur (une seule refuse) :`, ...bilan.fautes.map(f => `  ${f}`)].join('\n') }
+  return { ...lu, refus: bilanRefuse(bilan)
+    ? `${bilan.vivantes} photo(s) vivante(s) sur ${bilan.vivantes + bilan.ecartees.length} candidate(s), ${PHOTOS_VIVANTES_MIN} exigées ; mortes : ${bilan.ecartees.join(' ; ')}` : null }
 }
 
 async function photosDesPages(e: Entrees, reseau: Reseau): Promise<PhotoProxy[]> {
@@ -150,42 +162,16 @@ async function photosDesPages(e: Entrees, reseau: Reseau): Promise<PhotoProxy[]>
   return photos
 }
 
-// --- PageSpeed (sans clé : le dépôt public n'a aucun secret) ---
-/** Stratégie lue : celle des téléphones, la plus lente. */
-const STRATEGIE_PAGESPEED = 'mobile'
-const CATEGORIES_PAGESPEED = ['PERFORMANCE'] as const
-const LANGUE_PAGESPEED = 'fr'
-
-/**
- * PageSpeed de l'aperçu, comme `--sans-blocage` de outils/pagespeed : seule une page en erreur refuse. Une mesure refusée par Google (quota, accès sans clé) est dite en
- * clair dans `notes`, sans refuser : le rapport complet, avec clé, reste celui de `outils/pagespeed/pagespeed.ts`.
- */
-export async function pagespeed(e: Entrees, reseau: Reseau): Promise<Resultat> {
-  const notes: string[] = []
-  const erreurs: string[] = []
-  for (const page of e.pages) {
-    const url = `${e.adresse}${page}`
-    const { statut, corps } = await reseau.pagespeed(url)
-    const verdict = classerReponse(statut, corps)
-    if (verdict.genre === 'ok') {
-      const { anomalies, scores } = extraireMesure(corps)
-      if (anomalies.erreurPage) erreurs.push(`${url} : ${anomalies.erreurPage}`)
-      else notes.push(`PageSpeed ${url} : performance ${scores.performance ?? '?'} (${STRATEGIE_PAGESPEED})`)
-    } else if (verdict.genre === 'page-en-echec' && MOTIF_ERREUR_PAGE.test(verdict.message)) {
-      erreurs.push(`${url} : ${verdict.message}`)
-    } else {
-      notes.push(`PageSpeed ${url} non mesuré (${verdict.genre}) : ${verdict.message}. Sans clé d'API, Google peut refuser ; une clé est à fournir pour une mesure sûre.`)
-    }
-  }
-  return { sondes: [], refus: erreurs.length === 0 ? null : `PAGE EN ERREUR : ${erreurs.join(' ; ')}`, notes }
-}
-
 /** Temps de la mise en ligne finie : les adresses du plan lues par le contrôle comme Google, plus les pages données, jugées par la même règle (`refusGoogle`). */
 async function vitesse(e: Entrees): Promise<Resultat> {
   const { sondes } = await controleGoogle(e.adresse)
   for (const page of e.pages) sondes.push(await sonder(`${e.adresse}${page}`))
-  return { sondes, refus: refusGoogle(sondes), notes: ['vitesse : temps du premier octet seulement (même règle que le contrôle comme Google) ; le poids des photos et le cache restent mesurés par controle:vitesse'] }
+  return avecSondes({ sondes, refus: refusGoogle(sondes) }, ['vitesse : temps du premier octet seulement (même règle que le contrôle comme Google) ; le poids des photos et le cache restent mesurés par controle:vitesse'])
 }
+
+/** Résultat d'un contrôle fait de sondes : chaque adresse lue est une mesure. */
+const avecSondes = ({ sondes, refus }: { sondes: Sonde[], refus: string | null }, notes: readonly string[] = []): Resultat =>
+  ({ sondes, refus, mesures: sondes.length, notes: [`${sondes.length} adresse(s) lue(s)`, ...notes] })
 
 export const reseauReel: Reseau = {
   async texte(url) {
@@ -202,25 +188,26 @@ export const reseauReel: Reseau = {
       return { statut: 0, type: '' }
     }
   },
-  async pagespeed(url) {
-    try {
-      const reponse = await fetch(adresseAppel(url, STRATEGIE_PAGESPEED, CATEGORIES_PAGESPEED, LANGUE_PAGESPEED), { headers: { 'user-agent': UA_GOOGLEBOT }, signal: AbortSignal.timeout(DELAI_APPEL_MS) })
-      return { statut: reponse.status, corps: await reponse.json().catch(() => null) }
-    } catch (erreur) {
-      return { statut: 0, corps: { error: { message: erreur instanceof Error ? erreur.message : String(erreur) } } }
-    }
-  },
   pause: ms => new Promise(fin => setTimeout(fin, ms)),
 }
 
 /** Contrôle du mode demandé. Une page illisible ou une panne lève : le lanceur l'écrit au verdict comme un refus. */
 export async function controler(e: Entrees, reseau: Reseau = reseauReel): Promise<Resultat> {
   switch (e.mode) {
-    case 'google': return { ...(await controleGoogle(e.adresse)), notes: [] }
-    case 'observation': return { ...(await observer(e.adresse, e.version, e.pages)), notes: [] }
+    case 'google': return avecSondes(await controleGoogle(e.adresse))
+    case 'observation': return avecSondes(await observer(e.adresse, e.version, e.pages))
     case 'vitesse': return vitesse(e)
-    case 'pagespeed': return pagespeed(e, reseau)
-    case 'largeurs': return { sondes: [], refus: refusLargeursRetirees(await photosDesPages(e, reseau), e.largeurs), notes: [] }
-    case 'photos': return { sondes: [], refus: await refusPhotos(await photosDesPages(e, reseau), e.largeurs, reseau.image, () => reseau.pause(PAUSE_RELECTURE_MS)), notes: [] }
+    case 'largeurs': {
+      const photos = await photosDesPages(e, reseau)
+      const annoncees = largeursAnnoncees(photos)
+      return { sondes: [], refus: refusLargeursRetirees(photos, e.largeurs), mesures: annoncees.length,
+        notes: [`${e.pages.length} page(s) lue(s), ${photos.length} photo(s) du proxy, largeur(s) annoncée(s) : ${annoncees.join(', ') || 'aucune'} ; servies par le code : ${e.largeurs.join(', ') || 'aucune'}`] }
+    }
+    case 'photos': {
+      const photos = await photosDesPages(e, reseau)
+      const { refus, vivantes, ecartees, reponses } = await refusPhotos(photos, e.largeurs, reseau.image, () => reseau.pause(PAUSE_RELECTURE_MS))
+      return { sondes: [], refus, mesures: vivantes,
+        notes: [`${e.pages.length} page(s) lue(s), ${photos.length} photo(s) du proxy trouvée(s) ; ${vivantes} photo(s) vivante(s) contrôlée(s), ${ecartees} écartée(s), ${reponses} réponse(s) lue(s)`] }
+    }
   }
 }
