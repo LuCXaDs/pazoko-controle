@@ -50,7 +50,8 @@ export const CANDIDATES_MAX = 12
 export const PHOTOS_VIVANTES_MIN = 3
 export const PAUSE_RELECTURE_MS = 15_000
 const STATUT_OK = 200
-const STATUTS_MORTS: readonly number[] = [404, 410, 502]
+/** 503 : la route rend `Retry-After` quand la boutique est en panne (elle rendait 502 avant la 0.27.295) ; une photo que la boutique ne sert pas à cet instant est écartée, jamais un refus de mise en ligne. */
+const STATUTS_MORTS: readonly number[] = [404, 410, 502, 503]
 const STATUTS_ABSENTS: readonly number[] = [404, 410]
 const TYPE_IMAGE = /^image\//i
 
